@@ -30,7 +30,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.gymmane.app"
+        applicationId = "app.fitless" // Fitless: own id, installs next to GymMane
         minSdk = 24
         targetSdk = 36
         versionCode = flutter.versionCode

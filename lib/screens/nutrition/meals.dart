@@ -360,6 +360,10 @@ class _MealTabsState extends State<_MealTabs> {
   }
 }
 
+/// Fitless: how many lines a meal shows — a logged dish counts once.
+int _lineCount(List<FoodEntry> entries) =>
+    entries.where((e) => !e.inDish).length + {for (final e in entries) if (e.inDish) e.dishId}.length;
+
 class _MealCard extends StatelessWidget {
   const _MealCard({required this.meal, this.compact = false});
 
@@ -422,7 +426,7 @@ class _MealCard extends StatelessWidget {
               ])),
               const SizedBox(height: 4),
               Text(
-                shown.isEmpty ? t.nothingLogged : t.recipeItems(shown.length),
+                shown.isEmpty ? t.nothingLogged : t.recipeItems(_lineCount(shown)),
                 style: AppTheme.f(12, weight: FontWeight.w600, color: gc.textTertiary),
               ),
               const SizedBox(height: 10),
@@ -966,7 +970,11 @@ class _EntryRow extends StatelessWidget {
   }
 }
 
-class _EntryList extends StatelessWidget {
+/// Fitless: one row of a meal's list — a lone food, a logged dish (its
+/// ingredients folded into one line), or one ingredient of an open dish.
+typedef _MealRow = ({FoodEntry? entry, List<FoodEntry> dish, bool child});
+
+class _EntryList extends StatefulWidget {
   const _EntryList({required this.entries});
 
   final List<FoodEntry> entries;
@@ -976,14 +984,149 @@ class _EntryList extends StatelessWidget {
   static const maxRows = 8;
 
   @override
-  Widget build(BuildContext context) => _CappedList(
-        count: entries.length,
-        itemBuilder: (_, i) => _EntryRow(entry: entries[i]),
-        rowHeight: rowHeight,
-        gap: gap,
-        maxRows: maxRows,
-        fade: context.gc.bgRaised,
-      );
+  State<_EntryList> createState() => _EntryListState();
+}
+
+class _EntryListState extends State<_EntryList> {
+  final Set<String> _open = {};
+
+  List<_MealRow> get _rows {
+    final out = <_MealRow>[];
+    final seen = <String>{};
+    for (final e in widget.entries) {
+      if (!e.inDish) {
+        out.add((entry: e, dish: const [], child: false));
+        continue;
+      }
+      if (!seen.add(e.dishId)) continue;
+      final dish = [for (final x in widget.entries) if (x.dishId == e.dishId) x];
+      out.add((entry: null, dish: dish, child: false));
+      if (_open.contains(e.dishId)) {
+        for (final x in dish) {
+          out.add((entry: x, dish: const [], child: true));
+        }
+      }
+    }
+    return out;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _rows;
+    return _CappedList(
+      count: rows.length,
+      itemBuilder: (_, i) {
+        final r = rows[i];
+        if (r.entry case final e?) {
+          return r.child
+              ? Padding(padding: const EdgeInsetsDirectional.only(start: 22), child: _EntryRow(entry: e))
+              : _EntryRow(entry: e);
+        }
+        final id = r.dish.first.dishId;
+        return _DishRow(
+          entries: r.dish,
+          open: _open.contains(id),
+          onToggle: () => setState(() => _open.contains(id) ? _open.remove(id) : _open.add(id)),
+        );
+      },
+      rowHeight: _EntryList.rowHeight,
+      gap: _EntryList.gap,
+      maxRows: _EntryList.maxRows,
+      fade: context.gc.bgRaised,
+    );
+  }
+}
+
+/// Fitless: a logged dish as one line ("Eggs on sourdough · 603 kcal").
+/// Tap to show / hide its ingredients, swipe to delete the whole dish.
+class _DishRow extends StatelessWidget {
+  const _DishRow({required this.entries, required this.open, required this.onToggle});
+
+  final List<FoodEntry> entries;
+  final bool open;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final gc = context.gc;
+    final first = entries.first;
+    final total = entries.fold(Macros.zero, (s, e) => s + e.total);
+    final name = first.dish.isEmpty ? t.recipeItems(entries.length) : first.dish;
+    return Dismissible(
+      key: ValueKey('dish-${first.dishId}'),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsetsDirectional.only(end: 22),
+        decoration: BoxDecoration(color: gc.danger.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(20)),
+        child: Icon(PhosphorIconsBold.trash, size: 18, color: gc.danger),
+      ),
+      onDismissed: (_) {
+        HapticFeedback.mediumImpact();
+        final gone = fit.removeDish(first.dishId);
+        if (gone.isEmpty) return;
+        showNotchToast(
+          context,
+          t.entryRemoved,
+          subtitle: name,
+          icon: PhosphorIconsRegular.trash,
+          accent: gc.danger,
+          action: t.undo,
+          onTap: () => fit.restoreEntries(gone),
+        );
+      },
+      child: Pressable(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onToggle();
+        },
+        scale: 0.98,
+        child: Container(
+          height: _EntryList.rowHeight,
+          padding: const EdgeInsets.fromLTRB(6, 6, 10, 6),
+          decoration: BoxDecoration(
+            color: gc.bgRaised2,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: open ? gc.accent.withValues(alpha: 0.45) : Colors.transparent),
+          ),
+          child: Row(children: [
+            SizedBox(width: 50, child: Center(child: FoodPlate(items: _plateOf(entries), size: 46))),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTheme.f(14, weight: FontWeight.w700, color: gc.text)),
+                const SizedBox(height: 3),
+                Text.rich(
+                  TextSpan(children: [
+                    TextSpan(text: '${t.recipeItems(entries.length)}  '),
+                    for (final (letter, value, color) in [
+                      (t.proteinLetter, total.protein, gc.protein),
+                      (t.carbsLetter, total.carbs, gc.carbs),
+                      (t.fatLetter, total.fat, gc.fat),
+                    ]) ...[
+                      TextSpan(text: '$letter ', style: TextStyle(color: color, fontWeight: FontWeight.w800)),
+                      TextSpan(text: '${value.round()}  '),
+                    ],
+                  ]),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTheme.f(11, weight: FontWeight.w600, color: gc.textTertiary),
+                ),
+              ]),
+            ),
+            const SizedBox(width: 8),
+            Text(_energy(total.kcal), style: AppTheme.f(13, weight: FontWeight.w800, color: gc.text)),
+            const SizedBox(width: 4),
+            AnimatedRotation(
+              turns: open ? 0.5 : 0,
+              duration: const Duration(milliseconds: 180),
+              child: Icon(PhosphorIconsBold.caretDown, size: 14, color: gc.textTertiary),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
 }
 
 class _MealPicker extends StatelessWidget {

@@ -10,6 +10,7 @@ import '../theme/app_colors.dart';
 import '../theme/app_theme.dart';
 import '../widgets/entrance.dart';
 import '../widgets/ui_kit.dart';
+import '../fitless.dart';
 
 const kAppVersion = '2.8.0';
 const _kAuthor = 'InlitX';
@@ -151,8 +152,11 @@ class AboutScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text('GymMane',
+                Text(kFitlessName,
                     style: AppTheme.f(33, weight: FontWeight.w800, color: gc.text, letterSpacing: -0.5)),
+                const SizedBox(height: 4),
+                Text(kFitlessAttribution,
+                    style: AppTheme.f(12.5, weight: FontWeight.w600, color: gc.textSecondary)),
                 const SizedBox(height: 10),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
@@ -160,7 +164,7 @@ class AboutScreen extends StatelessWidget {
                     color: gc.bgRaised2,
                     borderRadius: BorderRadius.circular(100),
                   ),
-                  child: Text(t.version(kAppVersion),
+                  child: Text('${t.version(kFitlessVersion)} · GymMane $kAppVersion',
                       style: AppTheme.f(11.5, weight: FontWeight.w600, color: gc.textSecondary)),
                 ),
               ],

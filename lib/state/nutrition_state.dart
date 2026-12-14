@@ -512,7 +512,8 @@ mixin NutritionState on FitCore, ToolsState, StatsState {
     return e;
   }
 
-  List<FoodEntry> logEntries(Iterable<FoodEntry> items, Meal meal) => _logCopies(items, meal);
+  List<FoodEntry> logEntries(Iterable<FoodEntry> items, Meal meal, {String? dish}) =>
+      _logCopies(items, meal, dish: dish == null || dish.trim().isEmpty || items.length < 2 ? null : dish.trim());
 
   ({int kcal, int protein, int carbs, int fat, int leftKcal, int leftProtein}) mealAiTargets(Meal meal, {required bool day}) {
     final goals = goalsFor(nutritionDay);
@@ -1034,10 +1035,16 @@ mixin NutritionState on FitCore, ToolsState, StatsState {
     notifyListeners();
   }
 
-  List<FoodEntry> _logCopies(Iterable<FoodEntry> items, Meal meal, {double factor = 1}) {
+  List<FoodEntry> _logCopies(Iterable<FoodEntry> items, Meal meal, {double factor = 1, String? dish}) {
     final at = _stampFor(nutritionDay);
+    // Fitless: every logging of a dish gets its own group id, so copying a meal
+    // or logging the same dish twice never merges two plates into one line.
+    final fresh = <String, String>{};
+    final group = dish == null ? null : _newId('dg');
+    String? regroup(FoodEntry e) => group ?? (e.dishId.isEmpty ? null : fresh.putIfAbsent(e.dishId, () => _newId('dg')));
     final added = [
-      for (final e in items) e.copyWith(id: _newId('e'), at: at, meal: meal, servings: e.servings * factor),
+      for (final e in items)
+        e.copyWith(id: _newId('e'), at: at, meal: meal, servings: e.servings * factor, dish: dish, dishId: regroup(e)),
     ];
     if (added.isEmpty) return added;
     foodLog.addAll(added);
@@ -1292,12 +1299,31 @@ mixin NutritionState on FitCore, ToolsState, StatsState {
   }
 
   FoodEntry? repeatEntry(FoodEntry e) {
-    final added = _logCopies([e], e.meal);
+    // Fitless: repeating one ingredient logs it on its own, outside the dish.
+    final added = _logCopies([e.copyWith(dish: '', dishId: '')], e.meal);
     return added.isEmpty ? null : added.first;
   }
 
-  List<FoodEntry> logRecipe(Recipe r, {Meal? meal, double factor = 1}) =>
-      _logCopies(r.items, meal ?? defaultMeal, factor: factor <= 0 ? 1 : factor);
+  List<FoodEntry> logRecipe(Recipe r, {Meal? meal, double factor = 1}) => _logCopies(r.items, meal ?? defaultMeal,
+      factor: factor <= 0 ? 1 : factor, dish: r.name.trim().isEmpty ? null : r.name.trim());
+
+  /// Fitless: every entry of one logged dish, in log order.
+  List<FoodEntry> dishEntries(String dishId) =>
+      dishId.isEmpty ? const [] : [for (final e in foodLog) if (e.dishId == dishId) e];
+
+  /// Fitless: removes a whole logged dish; returns what was removed (for undo).
+  List<FoodEntry> removeDish(String dishId) {
+    final gone = dishEntries(dishId);
+    if (gone.isEmpty) return gone;
+    for (final e in gone) {
+      foodLog.removeWhere((x) => x.id == e.id);
+      _batchTake(e.foodId, -e.totalGrams);
+    }
+    _foodByDay = null;
+    _persist();
+    notifyListeners();
+    return gone;
+  }
 
   List<FoodEntry> copyMeal(DateTime from, Meal meal, {Meal? into}) =>
       _logCopies(entriesOn(from).where((e) => e.meal == meal), into ?? meal);

@@ -1,0 +1,116 @@
+# Fitless: keeps us on the latest GymMane release with our changes on top.
+# Every day it checks GymMane's latest release. If we don't have it yet it
+# merges it into main, runs the tests and publishes a new Fitless release.
+# If the merge conflicts or a test fails it opens an issue instead and
+# changes nothing.
+#
+# Needs secret SYNC_TOKEN: a fine-grained token for this repo with
+# Contents + Workflows (read/write) + Issues (read/write), because GymMane's
+# releases often touch .github/workflows, which the default token can't push.
+name: Fitless sync with GymMane
+
+on:
+  schedule:
+    - cron: '0 13 * * *'   # 07:00 in Guadalajara
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      gymmane: ${{ steps.up.outputs.tag }}
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Latest GymMane release
+        id: up
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: echo "tag=$(gh api repos/InlitX/GymMane/releases/latest --jq .tag_name)" >> "$GITHUB_OUTPUT"
+
+      - name: Merge it
+        id: merge
+        env:
+          TAG: ${{ steps.up.outputs.tag }}
+        run: |
+          git config user.name "fitless-sync"
+          git config user.email "fitless-sync@users.noreply.github.com"
+          git remote add gymmane https://github.com/InlitX/GymMane.git
+          git fetch --no-tags gymmane "refs/tags/$TAG:refs/tags/gm-$TAG"
+          if git merge-base --is-ancestor "gm-$TAG" HEAD; then
+            echo "Already on GymMane $TAG"; echo "merged=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! git merge --no-edit -m "Merge GymMane $TAG" "gm-$TAG"; then
+            git diff --name-only --diff-filter=U > conflicts.txt
+            echo "merged=conflict" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        if: steps.merge.outputs.merged == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Read GymMane's Flutter version
+        if: steps.merge.outputs.merged == 'true'
+        id: fl
+        run: echo "version=$(grep -m1 "FLUTTER_VERSION:" .github/workflows/build-apk.yml | sed "s/.*'\(.*\)'.*/\1/")" >> "$GITHUB_OUTPUT"
+
+      - uses: subosito/flutter-action@v2
+        if: steps.merge.outputs.merged == 'true'
+        with:
+          channel: stable
+          flutter-version: ${{ steps.fl.outputs.version }}
+          cache: true
+
+      - name: Tests
+        if: steps.merge.outputs.merged == 'true'
+        id: tests
+        run: |
+          flutter pub get
+          flutter test > test.log 2>&1 && echo "ok=true" >> "$GITHUB_OUTPUT" || { tail -60 test.log; echo "ok=false" >> "$GITHUB_OUTPUT"; }
+
+      - name: Push
+        if: steps.merge.outputs.merged == 'true' && steps.tests.outputs.ok == 'true'
+        run: git push origin HEAD:main
+
+      - name: Next Fitless version
+        id: next
+        if: steps.merge.outputs.merged == 'true' && steps.tests.outputs.ok == 'true'
+        run: |
+          LAST=$(git tag -l 'fitless-v*' --sort=-v:refname | head -1 | sed 's/fitless-v//')
+          IFS=. read -r MA MI PA <<< "${LAST:-0.1.0}"
+          echo "version=$MA.$MI.$((PA + 1))" >> "$GITHUB_OUTPUT"
+
+      - name: Report a problem
+        if: steps.merge.outputs.merged == 'conflict' || steps.tests.outputs.ok == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          TAG: ${{ steps.up.outputs.tag }}
+        run: |
+          if [ -f conflicts.txt ]; then WHY="The merge conflicts in:"$'\n\n'"$(sed 's/^/- /' conflicts.txt)"; else WHY="The merge was clean but tests fail:"$'\n\n```\n'"$(tail -40 test.log)"$'\n```'; fi
+          TITLE="Sync with GymMane $TAG needs a hand"
+          gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number' | grep -q . && exit 0
+          gh issue create --title "$TITLE" --body "$WHY"$'\n\n'"Nothing was pushed; Fitless stays on the previous version until this is fixed."
+
+  release:
+    needs: merge
+    if: needs.merge.outputs.version != ''
+    uses: ./.github/workflows/fitless-release.yml
+    with:
+      version: ${{ needs.merge.outputs.version }}
+      notes: Updated to GymMane ${{ needs.merge.outputs.gymmane }}.
+    secrets:
+      FITLESS_KEYSTORE_BASE64: ${{ secrets.FITLESS_KEYSTORE_BASE64 }}
+      FITLESS_KEYSTORE_PASSWORD: ${{ secrets.FITLESS_KEYSTORE_PASSWORD }}

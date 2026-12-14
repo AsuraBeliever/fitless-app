@@ -1067,13 +1067,7 @@ class _LogFoodSheetState extends State<_LogFoodSheet> {
         for (final g in [100.0, 150.0, 200.0, 250.0, 300.0]) (_amount(_snapAmt(g, f.liquid), f.liquid), _snapAmt(g, f.liquid)),
       ];
     }
-    if (f.isLibrary && f.portion != null && f.portionGrams > 0) {
-      for (final n in [1, 2]) {
-        out.add(('${portionName(f.portion!, n)} · ${_amount(f.portionGrams * n, f.liquid)}', (f.portionGrams * n).roundToDouble()));
-      }
-    } else if (!f.isLibrary && f.grams > 0) {
-      out.add(('${f.serving.isEmpty ? t.servingsLabel : f.serving} · ${_amount(f.grams, f.liquid)}', f.grams.roundToDouble()));
-    }
+    out.addAll(portionPresets(f));
     for (final raw in _gramSteps(f)) {
       final g = _fineGrams(f) ? raw : _snapAmt(raw, f.liquid);
       if (out.every((o) => o.$2 != g)) out.add((_amount(g, f.liquid), g));
@@ -1231,6 +1225,21 @@ class _LogFoodSheetState extends State<_LogFoodSheet> {
   }
 }
 
+/// Fitless: piece / serving shortcuts for a food, shared by the add sheet and
+/// the logged-entry sheet so both offer "1 piece · 50 g", "2 pieces · 100 g"…
+List<(String, double)> portionPresets(FoodItem f, {List<int> counts = const [1, 2, 3, 4]}) {
+  if (f.isLibrary && f.portion != null && f.portionGrams > 0) {
+    return [
+      for (final n in counts)
+        ('${portionName(f.portion!, n)} · ${_amount(f.portionGrams * n, f.liquid)}', (f.portionGrams * n).roundToDouble()),
+    ];
+  }
+  if (!f.isLibrary && f.grams > 0) {
+    return [('${f.serving.isEmpty ? t.servingsLabel : f.serving} · ${_amount(f.grams, f.liquid)}', f.grams.roundToDouble())];
+  }
+  return const [];
+}
+
 Future<void> showEntrySheet(BuildContext context, FoodEntry entry) =>
     _sheet<void>(context, (_) => _EntrySheet(entry: entry));
 
@@ -1274,6 +1283,11 @@ class _EntrySheetState extends State<_EntrySheet> {
   }
 
   double get _scale => _live.cooked > 0 ? _live.cooked : 1;
+
+  List<(String, double)> _pieces(FoodEntry e) {
+    final food = e.foodId.isEmpty ? null : fit.foodById(e.foodId);
+    return food == null ? const [] : portionPresets(food);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1321,6 +1335,22 @@ class _EntrySheetState extends State<_EntrySheet> {
           decimals: true,
           onChanged: (v) => setState(() => _servings = v),
         ),
+      if (e.grams > 0 && e.cooked <= 0 && _pieces(e).isNotEmpty) ...[
+        const SizedBox(height: 10),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            for (final p in _pieces(e)) ...[
+              _QuickChip(
+                label: p.$1,
+                selected: (p.$2 - _servings * e.grams).abs() < 0.5,
+                onTap: () => setState(() => _servings = p.$2 / e.grams),
+              ),
+              const SizedBox(width: 7),
+            ],
+          ]),
+        ),
+      ],
       const SizedBox(height: 14),
       _macroSummary(context, e.per * _servings),
       const SizedBox(height: 12),
