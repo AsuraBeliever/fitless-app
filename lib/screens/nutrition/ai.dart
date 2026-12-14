@@ -212,7 +212,8 @@ class _MealAiSheetState extends State<_MealAiSheet> {
         groups.putIfAbsent(d.entry.meal, () => []).add(d.entry);
       }
       for (final g in groups.entries) {
-        n += fit.logEntries(g.value, g.key).length;
+        // Fitless: a single-meal answer is one dish; keep it as one line.
+        n += fit.logEntries(g.value, g.key, dish: _day ? null : o.name).length;
       }
     }
     Navigator.of(context).pop();

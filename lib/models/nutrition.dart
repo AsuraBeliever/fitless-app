@@ -355,6 +355,8 @@ class FoodEntry {
     this.cooked = 0,
     this.per = Macros.zero,
     this.water = 0,
+    this.dish = '',
+    this.dishId = '',
   });
 
   final String id;
@@ -362,6 +364,15 @@ class FoodEntry {
   final Meal meal;
   final String name;
   final String foodId;
+
+  /// Fitless: name of the saved dish this entry was logged from ("" = a lone food).
+  final String dish;
+
+  /// Fitless: shared by every ingredient logged together from one dish, so the
+  /// day shows them as one collapsible line. Unique per logging, not per recipe.
+  final String dishId;
+
+  bool get inDish => dishId.isNotEmpty;
   final double servings;
   final double grams;
   final bool liquid;
@@ -377,7 +388,7 @@ class FoodEntry {
 
   double get shownGrams => cooked > 0 ? totalGrams * cooked : totalGrams;
 
-  FoodEntry copyWith({String? id, DateTime? at, double? servings, Meal? meal, String? name, Macros? per, String? foodId}) => FoodEntry(
+  FoodEntry copyWith({String? id, DateTime? at, double? servings, Meal? meal, String? name, Macros? per, String? foodId, String? dish, String? dishId}) => FoodEntry(
         id: id ?? this.id,
         at: at ?? this.at,
         meal: meal ?? this.meal,
@@ -389,6 +400,8 @@ class FoodEntry {
         cooked: cooked,
         per: per ?? this.per,
         water: water,
+        dish: dish ?? this.dish,
+        dishId: dishId ?? this.dishId,
       );
 
   Map<String, dynamic> toJson() => {
@@ -402,6 +415,8 @@ class FoodEntry {
         if (liquid) 'lq': true,
         if (cooked > 0) 'ck': cooked,
         if (water > 0) 'w': water,
+        if (dish.isNotEmpty) 'dn': dish,
+        if (dishId.isNotEmpty) 'dg': dishId,
         'm': per.toJson(),
       };
 
@@ -417,6 +432,8 @@ class FoodEntry {
         cooked: _num(j['ck']).clamp(0, 5).toDouble(),
         per: Macros.fromJson((j['m'] as Map?)?.cast<String, dynamic>()),
         water: _waterMl(j['w']),
+        dish: j['dn'] as String? ?? '',
+        dishId: j['dg'] as String? ?? '',
       );
 }
 
