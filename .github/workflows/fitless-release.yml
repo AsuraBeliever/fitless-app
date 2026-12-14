@@ -1,0 +1,106 @@
+# Fitless: builds the signed APKs and publishes a GitHub release.
+# Run by hand (Actions → Fitless release → Run) or called by fitless-sync.yml
+# after it merges a new GymMane release.
+name: Fitless release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Fitless version, e.g. 0.1.0 (tag becomes fitless-v0.1.0)'
+        required: true
+        type: string
+      notes:
+        description: 'What changed (optional)'
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      notes:
+        required: false
+        type: string
+    secrets:
+      FITLESS_KEYSTORE_BASE64:
+        required: true
+      FITLESS_KEYSTORE_PASSWORD:
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Same Flutter as GymMane pins in its own build-apk.yml, so upstream
+      # bumps flow in with every sync.
+      - name: Read GymMane's Flutter version
+        id: fl
+        run: echo "version=$(grep -m1 "FLUTTER_VERSION:" .github/workflows/build-apk.yml | sed "s/.*'\(.*\)'.*/\1/")" >> "$GITHUB_OUTPUT"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ steps.fl.outputs.version }}
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Tests
+        run: flutter test
+
+      - name: Set up signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.FITLESS_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.FITLESS_KEYSTORE_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/fitless-release.jks
+          cat > android/key.properties <<EOF
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEYSTORE_PASSWORD
+          keyAlias=fitless
+          storeFile=fitless-release.jks
+          EOF
+
+      # Build number = GymMane's build x 1000 + this workflow's run number, so
+      # every Fitless release installs over the previous one, also after a
+      # GymMane update raises their number.
+      - name: Build split APKs
+        id: build
+        run: |
+          UP=$(grep '^version:' pubspec.yaml | sed 's/.*+//')
+          GM=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
+          echo "gymmane=$GM" >> "$GITHUB_OUTPUT"
+          flutter build apk --release --split-per-abi --split-debug-info=build/symbols \
+            --build-name=${{ inputs.version }} --build-number=$((UP * 1000 + ${{ github.run_number }})) \
+            --dart-define=FITLESS_VERSION=${{ inputs.version }}
+          cd build/app/outputs/flutter-apk
+          mv app-arm64-v8a-release.apk   Fitless-${{ inputs.version }}-arm64-v8a.apk
+          mv app-armeabi-v7a-release.apk Fitless-${{ inputs.version }}-armeabi-v7a.apk
+          mv app-x86_64-release.apk      Fitless-${{ inputs.version }}-x86_64.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fitless-v${{ inputs.version }}
+          target_commitish: main
+          name: Fitless ${{ inputs.version }}
+          make_latest: true
+          body: |
+            ${{ inputs.notes }}
+
+            Built on GymMane ${{ steps.build.outputs.gymmane }}. Phone: take the **arm64-v8a** APK.
+
+            Based on GymMane by InlitX (GPL-3.0).
+          files: build/app/outputs/flutter-apk/Fitless-*.apk
